@@ -1,4 +1,4 @@
-
+import base64
 import os
 import httpx
 import time
@@ -178,3 +178,217 @@ async def fetch_repository_tree(owner: str, repo: str, branch: str):
         ],
         "truncated": data["truncated"]
     }
+
+async def fetch_repository_file(
+    owner: str,
+    repo: str,
+    path: str,
+    branch: str
+):
+    installation_data = await generate_installation_token()
+
+    access_token = installation_data["access_token"]
+
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+    }
+
+    url = (
+        f"https://api.github.com/repos/"
+        f"{owner}/{repo}/contents/{path}"
+    )
+
+    async with httpx.AsyncClient(timeout=30) as client:
+
+        response = await client.get(
+            url,
+            headers=headers,
+            params={"ref": branch}
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+    if data.get("type") != "file":
+        raise ValueError("The requested path is not a file")
+
+    if data.get("encoding") != "base64" or not data.get("content"):
+        raise ValueError("File content is unavailable or unsupported")
+
+    content = base64.b64decode(data["content"]).decode(
+        "utf-8",
+        errors="replace"
+    )
+
+    return {
+        "name": data["name"],
+        "path": data["path"],
+        "size": data["size"],
+        "content": content
+    }
+
+
+async def fetch_repository_branches(owner: str, repo: str):
+    token_data = await generate_installation_token()
+    access_token = token_data["access_token"]
+
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+    url = f"https://api.github.com/repos/{owner}/{repo}/branches"
+
+    async with httpx.AsyncClient() as client:
+        response = await client.get(
+            url,
+            headers=headers,
+            params={"per_page": 100},
+        )
+
+        response.raise_for_status()
+
+        return [
+            {
+                "name": branch["name"],
+                "commit_sha": branch["commit"]["sha"],
+                "protected": branch["protected"],
+            }
+            for branch in response.json()
+        ]
+
+
+
+async def fetch_repository_commits(owner: str, repo: str, branch: str = "main"):
+    token = await generate_installation_token()
+
+    headers = {
+        "Authorization": f"Bearer {token['access_token']}",
+        "Accept": "application/vnd.github+json",
+    }
+
+    url = f"https://api.github.com/repos/{owner}/{repo}/commits"
+
+    response = httpx.get(
+        url,
+        headers=headers,
+        params={"sha": branch, "per_page": 20},
+    )
+
+    if response.status_code != 200:
+        try:
+            error_message = response.json().get(
+                "message", "Unknown GitHub API error"
+            )
+        except ValueError:
+            error_message = "Invalid response from GitHub"
+
+        raise Exception(
+            f"GitHub API Error ({response.status_code}): {error_message}"
+        )
+
+    return [
+        {
+            "sha": commit["sha"],
+            "message": commit["commit"]["message"],
+            "author": commit["commit"]["author"]["name"],
+            "date": commit["commit"]["author"]["date"],
+            "html_url": commit["html_url"],
+        }
+        for commit in response.json()
+    ]
+
+
+
+async def fetch_repository_pull_requests(owner: str, repo: str):
+    token = await generate_installation_token()
+
+    headers = {
+        "Authorization": f"Bearer {token['access_token']}",
+        "Accept": "application/vnd.github+json",
+    }
+
+    url = f"https://api.github.com/repos/{owner}/{repo}/pulls"
+
+    response = httpx.get(
+        url,
+        headers=headers,
+        params={"state": "all", "per_page": 20},
+    )
+
+    if response.status_code != 200:
+        try:
+            error_message = response.json().get(
+                "message", "Unknown GitHub API error"
+            )
+        except ValueError:
+            error_message = "Invalid response from GitHub"
+
+        raise Exception(
+            f"GitHub API Error ({response.status_code}): {error_message}"
+        )
+
+    return [
+        {
+            "number": pr["number"],
+            "title": pr["title"],
+            "state": pr["state"],
+            "user": pr["user"]["login"],
+            "created_at": pr["created_at"],
+            "html_url": pr["html_url"],
+            "base_branch": pr["base"]["ref"],
+            "head_branch": pr["head"]["ref"],
+        }
+        for pr in response.json()
+    ]
+
+
+
+async def fetch_repository_issues(owner: str, repo: str):
+    token = await generate_installation_token()
+
+    headers = {
+        "Authorization": f"Bearer {token['access_token']}",
+        "Accept": "application/vnd.github+json",
+    }
+
+    url = f"https://api.github.com/repos/{owner}/{repo}/issues"
+
+    response = httpx.get(
+        url,
+        headers=headers,
+        params={"state": "all", "per_page": 20},
+    )
+
+    if response.status_code != 200:
+        try:
+            error_message = response.json().get(
+                "message", "Unknown GitHub API error"
+            )
+        except ValueError:
+            error_message = "Invalid response from GitHub"
+
+        raise Exception(
+            f"GitHub API Error ({response.status_code}): {error_message}"
+        )
+
+    issues = response.json()
+
+    return [
+        {
+            "number": issue["number"],
+            "title": issue["title"],
+            "state": issue["state"],
+            "user": issue["user"]["login"],
+            "created_at": issue["created_at"],
+            "html_url": issue["html_url"],
+            "comments": issue["comments"],
+            "labels": [label["name"] for label in issue["labels"]],
+        }
+        for issue in issues
+        if "pull_request" not in issue
+    ]
