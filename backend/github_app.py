@@ -231,6 +231,62 @@ async def fetch_repository_file(
     }
 
 
+async def fetch_repository_files(
+    owner: str,
+    repo: str,
+    paths: list[str],
+    branch: str
+):
+    """Fetch multiple repository files using one installation token."""
+
+    installation_data = await generate_installation_token()
+    access_token = installation_data["access_token"]
+
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+    }
+
+    files = []
+
+    async with httpx.AsyncClient(timeout=30) as client:
+
+        for path in paths:
+            url = (
+                f"https://api.github.com/repos/"
+                f"{owner}/{repo}/contents/{path}"
+            )
+
+            response = await client.get(
+                url,
+                headers=headers,
+                params={"ref": branch}
+            )
+
+            response.raise_for_status()
+            data = response.json()
+
+            if data.get("type") != "file":
+                raise ValueError(f"Not a regular file: {path}")
+
+            if data.get("encoding") != "base64" or not data.get("content"):
+                raise ValueError(f"File content unavailable: {path}")
+
+            content = base64.b64decode(
+                data["content"]
+            ).decode("utf-8", errors="replace")
+
+            files.append({
+                "name": data["name"],
+                "path": data["path"],
+                "size": data["size"],
+                "content": content
+            })
+
+    return files
+
+
 async def fetch_repository_branches(owner: str, repo: str):
     token_data = await generate_installation_token()
     access_token = token_data["access_token"]

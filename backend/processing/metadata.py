@@ -15,7 +15,7 @@ def extract_metadata(chunk: dict) -> dict:
         "file_name": path.name,
         "directory": str(path.parent),
         "file_extension": path.suffix,
-        "language": chunk.get("language", "unknown"),
+        "language": chunk.get("language") or ("markdown" if path.suffix.lower() == ".md" else "unknown"),
         "element_type": chunk.get("type", chunk.get("element_type", "unknown")),
         "element_name": chunk.get("name", chunk.get("element_name", "unknown")),
         "start_line": int(chunk.get("start_line", 0)),

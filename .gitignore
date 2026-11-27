@@ -1,9 +1,13 @@
 
 # Python
 .venv/
+.venv-linux/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# ChromaDB
+backend/vector_store/chroma_data/
 
 # Node.js
 node_modules/
@@ -27,4 +31,5 @@ build/
 .DS_Store
 Thumbs.db
 
+# Private keys
 *.pem

@@ -124,6 +124,22 @@ const [issues, setIssues] = useState<Issue[]>([]);
 const [issueLoading, setIssueLoading] = useState(false);
 const [issueError, setIssueError] = useState("");
 
+// Repository indexing
+const [indexing, setIndexing] = useState(false);
+const [indexError, setIndexError] = useState("");
+const [indexResult, setIndexResult] = useState<{
+  message: string;
+  repository: string;
+  branch: string;
+  total_tree_entries: number;
+  eligible_files: number;
+  repository_id: string;
+  files_received: number;
+  chunks_processed: number;
+  chunks_stored: number;
+  status: string;
+} | null>(null);
+
   // Fetch repositories from PostgreSQL
   async function fetchRepositories() {
     try {
@@ -178,7 +194,46 @@ const [issueError, setIssueError] = useState("");
     }
   }
 
-  
+// Index selected repository
+async function handleIndexRepository() {
+  if (!selectedRepo) return;
+
+  try {
+    setIndexing(true);
+    setIndexError("");
+    setIndexResult(null);
+
+    const response = await fetch(
+      `${API_URL}/repositories/${selectedRepo.id}/index?branch=${encodeURIComponent(selectedBranch)}`,
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+        },
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        data.detail || "Repository indexing failed"
+      );
+    }
+
+    setIndexResult(data);
+
+  } catch (err) {
+    setIndexError(
+      err instanceof Error
+        ? err.message
+        : "Something went wrong during indexing"
+    );
+  } finally {
+    setIndexing(false);
+  }
+}
+
 async function handleOpenRepository(repo: Repository) {
   try {
     setSelectedRepo(repo);
@@ -616,7 +671,14 @@ function renderTree(parentPath = "") {
           {selectedRepo.full_name}
         </h3>
 
-        
+<button
+  onClick={handleIndexRepository}
+  disabled={indexing}
+  className="bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-4 py-2 rounded-lg text-sm font-medium transition"
+>
+  {indexing ? "Indexing Repository..." : "Index Repository"}
+</button>
+
 <div className="flex items-center gap-3 mt-3">
   <label className="text-sm text-zinc-400">
     Branch:
@@ -635,6 +697,54 @@ function renderTree(parentPath = "") {
     ))}
   </select>
 </div>
+{/* Repository Indexing Results */}
+{indexResult && (
+  <div className="mt-4 bg-green-500/10 border border-green-500/20 rounded-lg p-4">
+    <p className="text-green-400 font-medium">
+      ✓ {indexResult.message}
+    </p>
+
+    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4">
+      <div>
+        <p className="text-xs text-zinc-400">Files Fetched</p>
+        <p className="text-xl font-semibold">
+          {indexResult.files_received}
+        </p>
+      </div>
+
+      <div>
+        <p className="text-xs text-zinc-400">Eligible Files</p>
+        <p className="text-xl font-semibold">
+          {indexResult.eligible_files}
+        </p>
+      </div>
+
+      <div>
+        <p className="text-xs text-zinc-400">Chunks Processed</p>
+        <p className="text-xl font-semibold">
+          {indexResult.chunks_processed}
+        </p>
+      </div>
+
+      <div>
+        <p className="text-xs text-zinc-400">Chunks Stored</p>
+        <p className="text-xl font-semibold">
+          {indexResult.chunks_stored}
+        </p>
+      </div>
+    </div>
+
+    <p className="text-xs text-zinc-500 mt-3">
+      Branch: {indexResult.branch}
+    </p>
+  </div>
+)}
+
+{indexError && (
+  <div className="mt-4 bg-red-500/10 border border-red-500/20 text-red-400 rounded-lg p-4">
+    {indexError}
+  </div>
+)}
 
       </div>
 

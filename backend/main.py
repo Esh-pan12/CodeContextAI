@@ -3,6 +3,7 @@ from backend.github_app import (
     fetch_installation_repositories,
     fetch_repository_tree,
     fetch_repository_file,
+    fetch_repository_files,
     fetch_repository_branches,
     fetch_repository_commits,
     fetch_repository_pull_requests,
@@ -16,6 +17,8 @@ from backend.database import engine, Base, get_db
 from backend import models, schemas
 from backend.github_auth import router as github_router
 from backend.models import Repository
+from backend.processing.indexer import index_repository
+from backend.processing.cleaner import should_process_file
 
 # Create database tables
 Base.metadata.create_all(bind=engine)
@@ -136,25 +139,27 @@ async def get_repository_tree(
             detail="Repository not found"
         )
 
-    if not repository.default_branch:
+    target_branch = branch or repository.default_branch
+
+    if not target_branch:
         raise HTTPException(
             status_code=400,
-            detail="Repository default branch not found"
+            detail="Repository has no default branch"
         )
 
     try:
         result = await fetch_repository_tree(
-            repository.owner,
-            repository.name,
-            branch or repository.default_branch
+        repository.owner,
+        repository.name,
+        target_branch
         )
 
         return {
-            "repository": repository.full_name,
-            "branch": repository.default_branch,
-            "total_files": len(result["tree"]),
-            "truncated": result["truncated"],
-            "tree": result["tree"]
+        "repository": repository.full_name,
+        "branch": target_branch,
+        "total_files": len(result["tree"]),
+        "truncated": result["truncated"],
+        "tree": result["tree"]
         }
 
     except Exception as e:
@@ -181,8 +186,10 @@ async def get_repository_file(
             status_code=404,
             detail="Repository not found"
         )
+    
+    target_branch = branch or repository.default_branch
 
-    if not repository.default_branch:
+    if not target_branch:
         raise HTTPException(
             status_code=400,
             detail="Repository default branch not found"
@@ -193,7 +200,7 @@ async def get_repository_file(
             repository.owner,
             repository.name,
             path,
-            branch or repository.default_branch
+            branch or target_branch
         )
 
         return result
@@ -209,7 +216,102 @@ async def get_repository_file(
             status_code=502,
             detail=str(e)
         )
-    
+
+
+# POST: Index a GitHub repository into ChromaDB
+
+# POST: Index a GitHub repository into ChromaDB
+@app.post("/repositories/{repository_id}/index")
+async def index_github_repository(
+    repository_id: int,
+    branch: str | None = None,
+    db: Session = Depends(get_db)
+):
+    # Step 1: Find repository in PostgreSQL.
+    repository = db.query(Repository).filter(
+        Repository.id == repository_id
+    ).first()
+
+    if not repository:
+        raise HTTPException(
+            status_code=404,
+            detail="Repository not found"
+        )
+
+    # Use the selected branch, or fall back to the default branch.
+    target_branch = branch or repository.default_branch
+
+    if not target_branch:
+        raise HTTPException(
+            status_code=400,
+            detail="Repository default branch not found"
+        )
+
+    try:
+        # Step 2: Fetch repository file tree.
+        tree_result = await fetch_repository_tree(
+            repository.owner,
+            repository.name,
+            target_branch
+        )
+
+        # Avoid indexing an incomplete repository tree.
+        if tree_result["truncated"]:
+            raise HTTPException(
+                status_code=422,
+                detail="GitHub returned a truncated repository tree. Indexing aborted."
+            )
+
+        # Step 3: Filter eligible source files.
+        eligible_paths = [
+            item["path"]
+            for item in tree_result["tree"]
+            if item["type"] == "blob"
+            and should_process_file(
+                item["path"],
+                item.get("size", 0)
+            )
+        ]
+
+        # Step 4: Fetch file contents.
+        files = await fetch_repository_files(
+            repository.owner,
+            repository.name,
+            eligible_paths,
+            target_branch
+        )
+
+        # Step 5: Process and store in ChromaDB.
+        result = index_repository(
+            files=files,
+            repository_id=repository.id
+        )
+
+        return {
+            "message": "Repository indexed successfully",
+            "repository": repository.full_name,
+            "branch": target_branch,
+            "total_tree_entries": len(tree_result["tree"]),
+            "eligible_files": len(files),
+            **result
+        }
+
+    except HTTPException:
+        raise
+
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"GitHub API request failed: {e.response.status_code}"
+        )
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Repository indexing failed: {str(e)}"
+        )
+
+
 # POST: Sync GitHub repositories with PostgreSQL
 @app.post("/repositories/sync")
 async def sync_repositories(db: Session = Depends(get_db)):
