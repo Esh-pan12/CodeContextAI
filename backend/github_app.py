@@ -270,7 +270,7 @@ async def fetch_repository_files(
             if data.get("type") != "file":
                 raise ValueError(f"Not a regular file: {path}")
 
-            if data.get("encoding") != "base64" or not data.get("content"):
+            if data.get("encoding") != "base64" or data.get("content") is None:
                 raise ValueError(f"File content unavailable: {path}")
 
             content = base64.b64decode(
