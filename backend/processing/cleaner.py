@@ -8,6 +8,7 @@ IGNORED_DIRECTORIES = {
     ".git",
     ".next",
     ".venv",
+    ".venv-linux",
     "venv",
     "__pycache__",
     "dist",
@@ -17,6 +18,7 @@ IGNORED_DIRECTORIES = {
     ".vscode",
     "vendor",
     "target",
+    ".pytest_cache",
 }
 
 # File extensions supported by our initial pipeline

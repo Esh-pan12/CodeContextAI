@@ -19,6 +19,7 @@ from backend.github_auth import router as github_router
 from backend.models import Repository
 from backend.processing.indexer import index_repository
 from backend.processing.cleaner import should_process_file
+from backend.rag.rag_service import answer_repository_question
 
 # Create database tables
 Base.metadata.create_all(bind=engine)
@@ -509,4 +510,40 @@ async def get_repository_issues(
         raise HTTPException(
             status_code=502,
             detail=str(e)
+        )
+
+# POST: Ask a question about a repository
+@app.post(
+    "/repositories/{repository_id}/ask",
+    response_model=schemas.AskResponse
+)
+async def ask_repository_question(
+    repository_id: int,
+    request: schemas.AskRequest,
+    db: Session = Depends(get_db)
+):
+    # Step 1: Validate repository existence.
+    repository = db.query(Repository).filter(
+        Repository.id == repository_id
+    ).first()
+
+    if not repository:
+        raise HTTPException(
+            status_code=404,
+            detail="Repository not found"
+        )
+
+    # Step 2: Generate an evidence-backed answer.
+    try:
+        result = await answer_repository_question(
+            query=request.question,
+            repository_id=repository_id
+        )
+
+        return result
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to answer repository question: {str(e)}"
         )

@@ -62,6 +62,33 @@ interface Issue {
   comments: number;
   labels: string[];
 }
+
+interface QASource {
+  source_id: number;
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  element_name?: string | null;
+  content: string;
+}
+
+interface QAClaim {
+  text: string;
+  source_ids: number[];
+  sources: QASource[];
+}
+
+interface QAResponse {
+  query: string;
+  repository_id: string;
+  answer: string;
+  claims: QAClaim[];
+  sources: QASource[];
+  retrieved_chunks: number;
+  retry_attempted: boolean;
+  evidence_found: boolean;
+}
+
 function getLanguage(filename: string): string {
   const extension = filename.split(".").pop()?.toLowerCase();
 
@@ -139,6 +166,55 @@ const [indexResult, setIndexResult] = useState<{
   chunks_stored: number;
   status: string;
 } | null>(null);
+
+// Repository Q&A
+const [question, setQuestion] = useState("");
+const [qaLoading, setQaLoading] = useState(false);
+const [qaError, setQaError] = useState("");
+const [qaResponse, setQaResponse] = useState<QAResponse | null>(null);
+const [expandedSources, setExpandedSources] = useState<number[]>([]);
+
+// Ask a question about the selected repository
+async function handleAskQuestion() {
+  if (!selectedRepo || !question.trim()) return;
+
+  try {
+    setQaLoading(true);
+    setQaError("");
+    setQaResponse(null);
+    setExpandedSources([]);
+
+    const response = await fetch(
+      `${API_URL}/repositories/${selectedRepo.id}/ask`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          question: question.trim(),
+        }),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || "Failed to get an answer");
+    }
+
+    setQaResponse(data);
+  } catch (err) {
+    setQaError(
+      err instanceof Error
+        ? err.message
+        : "Something went wrong while asking the question"
+    );
+  } finally {
+    setQaLoading(false);
+  }
+}
 
   // Fetch repositories from PostgreSQL
   async function fetchRepositories() {
@@ -761,7 +837,117 @@ function renderTree(parentPath = "") {
       </button>
 
     </div>
+{/* Repository Q&A */}
+<div className="mt-8 border-t border-zinc-800 pt-6">
+  <h3 className="text-lg font-semibold text-white">
+    Ask about this repository
+  </h3>
+  <p className="mt-1 text-sm text-zinc-400">
+    Ask questions about the code, functions, architecture, or workflow.
+  </p>
 
+  <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+    <textarea
+      value={question}
+      onChange={(e) => setQuestion(e.target.value)}
+      placeholder="e.g. How does the system generate and store embeddings?"
+      rows={3}
+      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white outline-none focus:border-violet-500"
+    />
+
+    <button
+      onClick={handleAskQuestion}
+      disabled={!question.trim() || qaLoading}
+      className="rounded-lg bg-violet-600 px-5 py-3 text-sm font-medium text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {qaLoading ? "Thinking..." : "Ask"}
+    </button>
+  </div>
+
+  {qaError && (
+    <p className="mt-3 text-sm text-red-400">{qaError}</p>
+  )}
+
+  {qaResponse && (
+    <div className="mt-6 space-y-5">
+      <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-5">
+        <h4 className="mb-3 font-semibold text-white">Answer</h4>
+        <p className="whitespace-pre-wrap text-sm leading-7 text-zinc-300">
+          {qaResponse.answer}
+        </p>
+      </div>
+
+      {qaResponse.claims.length > 0 && (
+        <div>
+          <h4 className="mb-3 font-semibold text-white">
+            Evidence and sources
+          </h4>
+
+          <div className="space-y-4">
+            {qaResponse.claims.map((claim, index) => (
+              <div
+                key={index}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 p-4"
+              >
+                <p className="text-sm text-zinc-300">{claim.text}</p>
+
+                <div className="mt-3 space-y-2">
+                  {claim.sources.map((source) => {
+                    const isExpanded = expandedSources.includes(
+                      source.source_id
+                    );
+
+                    return (
+                      <div
+                        key={source.source_id}
+                        className="rounded-md border border-zinc-800"
+                      >
+                        <button
+                          onClick={() =>
+                            setExpandedSources((previous) =>
+                              isExpanded
+                                ? previous.filter(
+                                    (id) => id !== source.source_id
+                                  )
+                                : [...previous, source.source_id]
+                            )
+                          }
+                          className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs text-violet-300 hover:bg-zinc-900"
+                        >
+                          <span>
+                            {source.file_path} : {source.start_line}–
+                            {source.end_line}
+                          </span>
+                          <span>{isExpanded ? "−" : "+"}</span>
+                        </button>
+
+                        {isExpanded && (
+                          <div className="border-t border-zinc-800 p-3">
+                            <pre className="overflow-x-auto whitespace-pre-wrap text-xs leading-5 text-zinc-300">
+                              <code>{source.content}</code>
+                            </pre>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <p className="text-xs text-zinc-500">
+        Retrieved {qaResponse.retrieved_chunks} chunks
+        {" · "}
+        {qaResponse.evidence_found
+          ? "Supporting evidence found"
+          : "No supporting evidence found"}
+      </p>
+    </div>
+  )}
+</div>
     {treeLoading && (
       <p className="text-zinc-400">
         Loading repository files...

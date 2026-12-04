@@ -2,6 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 import hashlib
 import math
+import re
 
 import chromadb
 
@@ -145,6 +146,78 @@ def delete_repository(repository_id: str | int) -> None:
         where={"repository_id": str(repository_id)}
     )
 
+def get_neighboring_chunks(
+    chunk: dict,
+    repository_id: str | int,
+    window: int = 1
+) -> list[dict]:
+    """Retrieve neighbouring chunks from the same code element."""
+
+    if not isinstance(chunk, dict):
+        raise ValueError("Chunk must be a dictionary")
+
+    if repository_id is None:
+        raise ValueError("Repository ID is required")
+
+    if not isinstance(window, int) or isinstance(window, bool) or window < 0:
+        raise ValueError("Window must be a non-negative integer")
+
+    metadata = chunk.get("metadata") or {}
+
+    required_fields = (
+        "file_path",
+        "element_name",
+        "element_type",
+        "chunk_index"
+    )
+
+    if any(field not in metadata for field in required_fields):
+        return [chunk]
+
+    collection = get_collection()
+
+    results = collection.get(
+        where={
+            "$and": [
+                {"repository_id": str(repository_id)},
+                {"file_path": metadata["file_path"]},
+                {"element_name": metadata["element_name"]},
+                {"element_type": metadata["element_type"]}
+            ]
+        },
+        include=["documents", "metadatas"]
+    )
+
+    neighboring_chunks = []
+
+    for i, item_metadata in enumerate(results["metadatas"]):
+        neighboring_chunks.append({
+            "id": results["ids"][i],
+            "content": results["documents"][i],
+            "metadata": item_metadata,
+            "distance": None
+        })
+
+    neighboring_chunks.sort(
+        key=lambda item: item["metadata"]["chunk_index"]
+    )
+
+    target_index = next(
+        (
+            i for i, item in enumerate(neighboring_chunks)
+            if item["id"] == chunk.get("id")
+        ),
+        None
+    )
+
+    if target_index is None:
+        return [chunk]
+
+    start = max(0, target_index - window)
+    end = min(len(neighboring_chunks), target_index + window + 1)
+
+    return neighboring_chunks[start:end]
+
 def replace_repository_chunks(
     chunks: list[dict],
     repository_id: str | int,
@@ -238,12 +311,13 @@ def search_chunks(
     return search_results
 
 
+
 def keyword_search_chunks(
     query: str,
     n_results: int = 5,
     repository_id: str | int | None = None
 ) -> list[dict]:
-    """Find code chunks using keyword and exact identifier matching."""
+    """Find code chunks using meaningful keywords and identifier matching."""
 
     if not isinstance(query, str) or not query.strip():
         raise ValueError("Search query cannot be empty")
@@ -268,29 +342,77 @@ def keyword_search_chunks(
         include=["documents", "metadatas"]
     )
 
-    query_terms = query.lower().split()
+    # Generic words that do not help identify relevant code.
+    stop_words = {
+        "which", "what", "where", "when", "who", "why", "how",
+        "is", "are", "was", "were", "the", "a", "an",
+        "to", "for", "of", "in", "on", "at", "by", "with",
+        "and", "or", "but", "this", "that", "these", "those",
+        "function", "method", "class", "file", "code",
+        "does", "do", "did", "can", "could", "would",
+        "integrates", "integrate", "using", "used",
+        "api","send"
+    }
+
+    def extract_terms(text: str) -> set[str]:
+        # Extract identifiers and words.
+        tokens = re.findall(r"[a-zA-Z_][a-zA-Z0-9_]*", text)
+
+        terms = set()
+
+        for token in tokens:
+            # Split snake_case and camelCase identifiers.
+            parts = re.sub(
+                r"([a-z])([A-Z])",
+                r"\1 \2",
+                token
+            ).replace("_", " ").lower().split()
+
+            for part in parts:
+                if part in stop_words or len(part) < 2:
+                    continue
+
+                # Basic plural normalization.
+                if len(part) > 4 and part.endswith("s"):
+                    part = part[:-1]
+
+                terms.add(part)
+
+        return terms
+
+    query_terms = extract_terms(query)
+
+    if not query_terms:
+        return []
+
     ranked_results = []
 
     for i, content in enumerate(results["documents"]):
         metadata = results["metadatas"][i] or {}
-        content_lower = content.lower()
 
-        file_path = metadata.get("file_path", "").lower()
-        element_name = metadata.get("element_name", "").lower()
+        file_path = metadata.get("file_path", "")
+        element_name = metadata.get("element_name", "")
 
-        # Count query terms found in code, file path and element name.
-        content_matches = sum(
-            1 for term in query_terms if term in content_lower
-        )
+        content_terms = extract_terms(content)
+        path_terms = extract_terms(file_path)
+        name_terms = extract_terms(element_name)
 
-        path_matches = sum(
-            1 for term in query_terms if term in file_path
-        )
+        # Count meaningful term matches.
+        content_matched_terms = query_terms & content_terms
+        path_matched_terms = query_terms & path_terms
+        name_matched_terms = query_terms & name_terms
 
-        name_matches = sum(
-            1 for term in query_terms if term in element_name
-        )
+        content_matches = len(content_matched_terms)
+        path_matches = len(path_matched_terms)
+        name_matches = len(name_matched_terms)
 
+        matched_terms = {
+        "content": sorted(content_matched_terms),
+        "path": sorted(path_matched_terms),
+        "name": sorted(name_matched_terms),
+        }
+
+        # Function names and paths carry stronger relevance signals.
         score = (
             content_matches
             + (path_matches * 2)
@@ -304,7 +426,8 @@ def keyword_search_chunks(
             "id": results["ids"][i],
             "content": content,
             "metadata": metadata,
-            "keyword_score": score
+            "keyword_score": score,
+            "matched_terms": matched_terms,
         })
 
     ranked_results.sort(
@@ -313,3 +436,40 @@ def keyword_search_chunks(
     )
 
     return ranked_results[:n_results]
+
+
+def get_repository_chunks(
+    repository_id: str | int
+) -> list[dict]:
+    """Retrieve all indexed chunks belonging to a repository."""
+
+    if repository_id is None:
+        raise ValueError("Repository ID is required")
+
+    collection = get_collection()
+
+    result = collection.get(
+        where={"repository_id": str(repository_id)},
+        include=["documents", "metadatas"]
+    )
+
+    chunks = []
+
+    for chunk_id, content, metadata in zip(
+        result["ids"],
+        result["documents"],
+        result["metadatas"]
+    ):
+        chunks.append({
+            "id": chunk_id,
+            "content": content,
+            "metadata": metadata
+        })
+
+    return sorted(
+        chunks,
+        key=lambda chunk: (
+            chunk["metadata"].get("file_path", ""),
+            chunk["metadata"].get("start_line", 0)
+        )
+    )
